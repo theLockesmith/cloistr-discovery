@@ -164,3 +164,23 @@ func TestRelayPrefs_AnswersInsideTheClientsFiveSeconds(t *testing.T) {
 		t.Errorf("status %d; want 503 when the only popular relay never answered", code)
 	}
 }
+
+// Production 2026-12-01: 8 of 25 pubkeys whose only list was on nos.lol got
+// 200 "default" with no relays (and it was cached), while nos.lol was
+// failing and the other popular relays answered with nothing. A relay that
+// did not answer may hold the list, so "no list" is not known: 503.
+func TestRelayPrefs_SomePopularRelayFailedIsUnavailable(t *testing.T) {
+	server, mr := setupTestServer(t)
+	defer mr.Close()
+	const pubkey = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+	server.cfg.PrefsRelayURL = eoseOnlyRelay(t)
+	server.cfg.SeedRelays = []string{eoseOnlyRelay(t), unreachableRelayURL(t)}
+
+	code, resp := getPrefs(t, server, pubkey)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d source %q; want 503 when a popular relay did not answer", code, resp.Source)
+	}
+	if cached, _ := server.cache.GetRelayPrefs(context.Background(), pubkey); cached != nil {
+		t.Errorf("a partly unanswered fallback was cached with source %q", cached.Source)
+	}
+}

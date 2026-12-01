@@ -37,15 +37,10 @@ const (
 	// Matches RelayEntryTTL to ensure indexes stay in sync with entries.
 	RelayIndexTTL = time.Hour
 
-	// UserNIP65TTL is the TTL for cached user NIP-65 relay lists.
-	// Short TTL since users may update their relay lists.
-	UserNIP65TTL = 5 * time.Minute
-
-	// CrawledNIP65TTL is the TTL for user relay lists the NIP-65 crawler
-	// stores. A crawl only sees recently published lists, so the same list may
-	// not come round again for a long time; a newer one replaces it whenever
-	// it does.
-	CrawledNIP65TTL = 24 * time.Hour
+	// UserNIP65TTL is the TTL for stored user NIP-65 relay lists. A crawl
+	// only sees recently published lists, so the same list may not come round
+	// again for a long time; a newer one replaces it whenever it does.
+	UserNIP65TTL = 24 * time.Hour
 
 	// RelayPrefsTTL is the TTL for cached relay preferences.
 	// Short TTL for cloistr-common library fast path queries.
@@ -873,34 +868,18 @@ type UserRelayData struct {
 	Write bool   `json:"write"`
 }
 
-// SetUserNIP65 caches a user's NIP-65 relay list.
-func (c *Client) SetUserNIP65(ctx context.Context, entry *UserNIP65Entry) error {
-	metrics.CacheOperationsTotal.WithLabelValues("set_user_nip65").Inc()
-
-	data, err := json.Marshal(entry)
-	if err != nil {
-		metrics.CacheErrorsTotal.WithLabelValues("set_user_nip65").Inc()
-		return fmt.Errorf("failed to marshal user NIP-65 entry: %w", err)
-	}
-
-	key := "user:nip65:" + entry.Pubkey
-	if err := c.rdb.Set(ctx, key, data, UserNIP65TTL).Err(); err != nil {
-		metrics.CacheErrorsTotal.WithLabelValues("set_user_nip65").Inc()
-		return fmt.Errorf("failed to set user NIP-65 entry: %w", err)
-	}
-
-	return nil
-}
-
 // maxNIP65StoreAttempts bounds retries when concurrent stores of the same key
 // keep invalidating each other's transaction.
 const maxNIP65StoreAttempts = 10
 
-// StoreCrawledNIP65 caches a relay list the crawler found, for
-// CrawledNIP65TTL, unless a list at least as new is already cached. The crawl
-// reads several relays at once, so the check and the write are one
-// transaction, retried if another store of the same user lands in between.
-func (c *Client) StoreCrawledNIP65(ctx context.Context, entry *UserNIP65Entry) error {
+// SetUserNIP65 stores a user's relay list for UserNIP65TTL, unless a list at
+// least as new is already stored, so newest created_at wins whoever stores
+// it (the crawler, the WoT path). An entry with no EventCreatedAt never
+// replaces a stored list. The crawl reads several relays at once, so the
+// check and the write are one transaction, retried if another store of the
+// same user lands in between.
+func (c *Client) SetUserNIP65(ctx context.Context, entry *UserNIP65Entry) error {
+	metrics.CacheOperationsTotal.WithLabelValues("set_user_nip65").Inc()
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("failed to marshal user NIP-65 entry: %w", err)
@@ -916,7 +895,7 @@ func (c *Client) StoreCrawledNIP65(ctx context.Context, entry *UserNIP65Entry) e
 			return nil
 		}
 		_, err = tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
-			p.Set(ctx, key, data, CrawledNIP65TTL)
+			p.Set(ctx, key, data, UserNIP65TTL)
 			return nil
 		})
 		return err

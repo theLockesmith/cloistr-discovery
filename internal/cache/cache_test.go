@@ -1573,8 +1573,14 @@ func TestUserNIP65TTLExpiration(t *testing.T) {
 		t.Fatal("GetUserNIP65() should return entry before TTL expires")
 	}
 
-	// Fast forward past TTL (UserNIP65TTL = 5 minutes)
+	// Still there well past the old 5-minute TTL...
 	mr.FastForward(6 * time.Minute)
+	if retrieved, _ = client.GetUserNIP65(ctx, entry.Pubkey); retrieved == nil {
+		t.Fatal("GetUserNIP65() lost the list after 6 minutes; UserNIP65TTL is 24h")
+	}
+
+	// ...and gone past UserNIP65TTL (24 hours)
+	mr.FastForward(24 * time.Hour)
 
 	// Verify it's gone
 	retrieved, err = client.GetUserNIP65(ctx, entry.Pubkey)

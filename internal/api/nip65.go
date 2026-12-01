@@ -154,6 +154,16 @@ func validatePubkey(pubkey string) error {
 // fetchUserNIP65 fetches Kind 10002 events for a pubkey from seed relays.
 // Returns relay entries with read/write markers and a list of relay URLs that failed.
 func (s *Server) fetchUserNIP65(ctx context.Context, pubkey string) ([]UserRelayEntry, []string, error) {
+	event, failed, err := s.fetchUserNIP65Event(ctx, pubkey)
+	if err != nil {
+		return nil, failed, err
+	}
+	return parseNIP65Tags(event.Tags), failed, nil
+}
+
+// fetchUserNIP65Event asks the popular relays for the user's kind 10002 and
+// returns the newest one found, plus the relays that did not answer.
+func (s *Server) fetchUserNIP65Event(ctx context.Context, pubkey string) (*nostr.Event, []string, error) {
 	relaysToQuery := s.nip65QueryRelays()
 
 	// Create timeout context
@@ -205,7 +215,7 @@ func (s *Server) fetchUserNIP65(ctx context.Context, pubkey string) ([]UserRelay
 		return nil, fetchErrors, ErrNoEventsFound
 	}
 
-	return parseNIP65Tags(newestEvent.Tags), fetchErrors, nil
+	return newestEvent, fetchErrors, nil
 }
 
 // nip65QueryRelays is the seed relays fetchUserNIP65 asks: the first

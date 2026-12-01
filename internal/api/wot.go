@@ -340,17 +340,20 @@ func (s *Server) getFollowRelays(ctx context.Context, pubkey string) ([]string, 
 	}
 
 	// Fetch NIP-65 for this follow
-	entries, _, err := s.fetchUserNIP65(ctx, pubkey)
+	event, _, err := s.fetchUserNIP65Event(ctx, pubkey)
 	if err != nil {
 		return nil, err
 	}
+	entries := parseNIP65Tags(event.Tags)
 
-	// Cache it
+	// Store it with its created_at, so it cannot replace a newer list the
+	// crawler stored meanwhile.
 	if len(entries) > 0 {
 		cacheEntry := &cache.UserNIP65Entry{
-			Pubkey:    pubkey,
-			FetchedAt: time.Now(),
-			Relays:    make([]cache.UserRelayData, len(entries)),
+			Pubkey:         pubkey,
+			FetchedAt:      time.Now(),
+			EventCreatedAt: int64(event.CreatedAt),
+			Relays:         make([]cache.UserRelayData, len(entries)),
 		}
 		for i, e := range entries {
 			cacheEntry.Relays[i] = cache.UserRelayData{
