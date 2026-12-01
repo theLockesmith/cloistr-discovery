@@ -81,6 +81,9 @@ func (s *Server) UserRelaysHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Hex is case-insensitive; one user must be one cache key and one
+	// in-flight fetch.
+	pubkey = strings.ToLower(pubkey)
 
 	ctx := r.Context()
 
@@ -109,14 +112,40 @@ func (s *Server) UserRelaysHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		metrics.NIP65UserLookupTotal.WithLabelValues("true").Inc()
 	} else {
-		// Cache miss - return 404 immediately instead of blocking on relay fetches.
-		// The NIP-65 crawler stores every list it reads from the seed relays
-		// (recently published ones), and the WoT path stores lists it fetches.
+		// Cache miss. The crawler only stores recently published lists, so
+		// fetch from the popular relays, guarded (see fetchOnMiss).
 		metrics.NIP65UserLookupTotal.WithLabelValues("false").Inc()
-		metrics.NIP65UserLookupErrors.WithLabelValues("cache_miss").Inc()
-		slog.Debug("NIP-65 cache miss", "pubkey", pubkey[:16]+"...")
-		http.Error(w, "no relay list found for pubkey", http.StatusNotFound)
-		return
+		if absent, _ := s.cache.IsUserNIP65Absent(ctx, pubkey); absent {
+			metrics.NIP65UserLookupErrors.WithLabelValues("not_found").Inc()
+			http.Error(w, "no relay list found for pubkey", http.StatusNotFound)
+			return
+		}
+		res, err := s.fetchOnMiss(ctx, pubkey)
+		switch {
+		case errors.Is(err, errMissFetchBusy):
+			metrics.NIP65UserLookupErrors.WithLabelValues("miss_busy").Inc()
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "busy fetching relay lists, retry shortly", http.StatusServiceUnavailable)
+			return
+		case err != nil:
+			// The caller gave up; nobody reads this.
+			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
+			return
+		case res.event != nil:
+			fetchedAt = time.Now()
+			entries = parseNIP65Tags(res.event.Tags)
+			fetchErrors = res.failed
+		case len(res.failed) > 0:
+			// A relay that did not answer may hold the list.
+			metrics.NIP65UserLookupErrors.WithLabelValues("miss_unanswered").Inc()
+			w.Header().Set("Retry-After", "30")
+			http.Error(w, "relays did not answer; relay list unknown", http.StatusServiceUnavailable)
+			return
+		default:
+			metrics.NIP65UserLookupErrors.WithLabelValues("not_found").Inc()
+			http.Error(w, "no relay list found for pubkey", http.StatusNotFound)
+			return
+		}
 	}
 
 	// Enrich with health data from monitored relays

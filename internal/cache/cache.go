@@ -868,6 +868,23 @@ type UserRelayData struct {
 	Write bool   `json:"write"`
 }
 
+// UserNIP65AbsentTTL is how long "every relay asked answered and none had a
+// relay list for this user" is remembered.
+const UserNIP65AbsentTTL = 10 * time.Minute
+
+// SetUserNIP65Absent remembers, for UserNIP65AbsentTTL, that no relay asked
+// had a relay list for pubkey. Key pattern: user:nip65:none:{pubkey}
+func (c *Client) SetUserNIP65Absent(ctx context.Context, pubkey string) error {
+	return c.rdb.Set(ctx, "user:nip65:none:"+pubkey, 1, UserNIP65AbsentTTL).Err()
+}
+
+// IsUserNIP65Absent reports whether SetUserNIP65Absent was recorded for
+// pubkey within UserNIP65AbsentTTL.
+func (c *Client) IsUserNIP65Absent(ctx context.Context, pubkey string) (bool, error) {
+	n, err := c.rdb.Exists(ctx, "user:nip65:none:"+pubkey).Result()
+	return n > 0, err
+}
+
 // maxNIP65StoreAttempts bounds retries when concurrent stores of the same key
 // keep invalidating each other's transaction.
 const maxNIP65StoreAttempts = 10
