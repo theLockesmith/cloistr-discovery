@@ -171,7 +171,7 @@ func (n *NIP65Crawler) processNIP65Event(ctx context.Context, event *nostr.Event
 
 	// Keep the list itself, so /api/v1/users/{pubkey}/relays can answer for
 	// this user, not only the relays it names.
-	if err := n.cache.StoreCrawledNIP65(ctx, &cache.UserNIP65Entry{
+	if err := n.cache.SetUserNIP65(ctx, &cache.UserNIP65Entry{
 		Pubkey:         event.PubKey,
 		Relays:         userRelaysFromTags(event.Tags),
 		FetchedAt:      time.Now(),

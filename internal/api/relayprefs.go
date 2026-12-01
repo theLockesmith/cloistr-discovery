@@ -207,9 +207,11 @@ func (s *Server) fetchRelayPrefs(ctx context.Context, pubkey string) ([]RelayPre
 		}
 		return relays, "nip65", nil
 	}
-	if asked > 0 && len(failed) == asked {
-		// None of them answered, so "no list" is not known.
-		return nil, "default", fmt.Errorf("nip65: none of %d popular relays answered", asked)
+	if len(failed) > 0 {
+		// A relay that did not answer may hold the list, so "no list" is not
+		// known. (Production 2026-12-01: lists only on nos.lol came back as
+		// "default" while nos.lol was failing.)
+		return nil, "default", fmt.Errorf("nip65: %d of %d popular relays did not answer", len(failed), asked)
 	}
 
 	// Every relay asked answered with nothing
