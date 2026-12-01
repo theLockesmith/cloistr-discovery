@@ -85,6 +85,17 @@ func main() {
 			"before", len(urlsBefore), "after", len(urlsAfter), "pruned", pruned)
 	}
 
+	// One-time cleanup of filter indexes that kept relays after they stopped
+	// matching; SetRelayEntry keeps them in step from here on.
+	indexCtx, indexCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	stale, indexErr := cacheClient.PruneStaleIndexes(indexCtx)
+	indexCancel()
+	if indexErr != nil {
+		slog.Warn("stale index prune failed", "removed", stale, "error", indexErr)
+	} else {
+		slog.Info("stale index prune complete", "removed", stale)
+	}
+
 	// Initialize API server
 	apiServer := api.New(cfg, cacheClient)
 
