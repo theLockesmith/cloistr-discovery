@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -166,74 +167,103 @@ func (c *Client) SetRelayEntry(ctx context.Context, entry *RelayEntry, ttl time.
 		return fmt.Errorf("failed to marshal relay entry: %w", err)
 	}
 
-	if err := c.rdb.Set(ctx, key, data, ttl).Err(); err != nil {
+	// Each index is a set of URLs, so being added is not enough: a relay that
+	// stopped advertising a NIP (or whose NIP-11 fetch failed) must also leave
+	// the sets it was in last time, or filters keep returning it. The monitor
+	// and the NIP-66 listener can save the same relay at once, so the read of
+	// the previous entry, the write and the index moves happen as one
+	// transaction, retried if another save lands in between.
+	keys := relayIndexKeys(entry)
+	save := func(tx *redis.Tx) error {
+		prev, err := readRelayEntry(tx.Get(ctx, key))
+		if err != nil {
+			return err
+		}
+		_, err = tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
+			p.Set(ctx, key, data, ttl)
+			// Health separately for quick lookups
+			p.Set(ctx, "relay:health:"+entry.URL, entry.Health, RelayHealthTTL)
+			for _, k := range relayIndexKeys(prev) {
+				if !slices.Contains(keys, k) {
+					p.SRem(ctx, k, entry.URL)
+				}
+			}
+			for _, k := range keys {
+				p.SAdd(ctx, k, entry.URL)
+				p.Expire(ctx, k, ttl)
+			}
+			return nil
+		})
+		return err
+	}
+	for attempt := 1; ; attempt++ {
+		err = c.rdb.Watch(ctx, save, key)
+		if err != redis.TxFailedErr || attempt == maxRelaySaveAttempts {
+			break
+		}
+	}
+	if err != nil {
 		metrics.CacheErrorsTotal.WithLabelValues("set_relay").Inc()
 		return fmt.Errorf("failed to set relay entry: %w", err)
 	}
 
-	// Update health separately for quick lookups
-	healthKey := "relay:health:" + entry.URL
-	if err := c.rdb.Set(ctx, healthKey, entry.Health, RelayHealthTTL).Err(); err != nil {
-		return fmt.Errorf("failed to set relay health: %w", err)
-	}
-
-	// Index by supported NIPs
-	for _, nip := range entry.SupportedNIPs {
-		nipKey := fmt.Sprintf("relays:by:nip:%d", nip)
-		c.rdb.SAdd(ctx, nipKey, entry.URL)
-		c.rdb.Expire(ctx, nipKey, ttl)
-	}
-
-	// Index by country if available
-	if entry.CountryCode != "" {
-		locKey := "relays:by:location:" + entry.CountryCode
-		c.rdb.SAdd(ctx, locKey, entry.URL)
-		c.rdb.Expire(ctx, locKey, ttl)
-	}
-
-	// Index by topics (from annotation aggregation)
-	for topic := range entry.Topics {
-		topicKey := "relays:by:topic:" + topic
-		c.rdb.SAdd(ctx, topicKey, entry.URL)
-		c.rdb.Expire(ctx, topicKey, ttl)
-	}
-
-	// Index by atmosphere (from annotation aggregation)
-	for atm := range entry.Atmosphere {
-		atmKey := "relays:by:atmosphere:" + atm
-		c.rdb.SAdd(ctx, atmKey, entry.URL)
-		c.rdb.Expire(ctx, atmKey, ttl)
-	}
-
-	// Index by moderation level
-	if entry.Moderation != "" {
-		modKey := "relays:by:moderation:" + entry.Moderation
-		c.rdb.SAdd(ctx, modKey, entry.URL)
-		c.rdb.Expire(ctx, modKey, ttl)
-	}
-
-	// Index by content policy
-	if entry.ContentPolicy != "" {
-		cpKey := "relays:by:content_policy:" + entry.ContentPolicy
-		c.rdb.SAdd(ctx, cpKey, entry.URL)
-		c.rdb.Expire(ctx, cpKey, ttl)
-	}
-
-	// Index by languages
-	for _, lang := range entry.Languages {
-		langKey := "relays:by:language:" + lang
-		c.rdb.SAdd(ctx, langKey, entry.URL)
-		c.rdb.Expire(ctx, langKey, ttl)
-	}
-
-	// Index by community name
-	if entry.Community != "" {
-		commKey := "relays:by:community:" + entry.Community
-		c.rdb.SAdd(ctx, commKey, entry.URL)
-		c.rdb.Expire(ctx, commKey, ttl)
-	}
-
 	return nil
+}
+
+// maxRelaySaveAttempts bounds retries when concurrent saves of the same relay
+// keep invalidating each other's transaction.
+const maxRelaySaveAttempts = 10
+
+// readRelayEntry decodes a GET of relay:{url}. A missing key or an entry that
+// does not decode is no previous entry (nil, nil); any other error is returned
+// so the caller does not mistake a failed read for an absent relay.
+func readRelayEntry(cmd *redis.StringCmd) (*RelayEntry, error) {
+	data, err := cmd.Bytes()
+	if err == redis.Nil {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var e RelayEntry
+	if json.Unmarshal(data, &e) != nil {
+		return nil, nil
+	}
+	return &e, nil
+}
+
+// relayIndexKeys returns the relays:by:* sets an entry belongs in.
+// A nil entry belongs in none.
+func relayIndexKeys(e *RelayEntry) []string {
+	if e == nil {
+		return nil
+	}
+	var keys []string
+	for _, nip := range e.SupportedNIPs {
+		keys = append(keys, fmt.Sprintf("relays:by:nip:%d", nip))
+	}
+	if e.CountryCode != "" {
+		keys = append(keys, "relays:by:location:"+e.CountryCode)
+	}
+	for topic := range e.Topics {
+		keys = append(keys, "relays:by:topic:"+topic)
+	}
+	for atm := range e.Atmosphere {
+		keys = append(keys, "relays:by:atmosphere:"+atm)
+	}
+	if e.Moderation != "" {
+		keys = append(keys, "relays:by:moderation:"+e.Moderation)
+	}
+	if e.ContentPolicy != "" {
+		keys = append(keys, "relays:by:content_policy:"+e.ContentPolicy)
+	}
+	for _, lang := range e.Languages {
+		keys = append(keys, "relays:by:language:"+lang)
+	}
+	if e.Community != "" {
+		keys = append(keys, "relays:by:community:"+e.Community)
+	}
+	return keys
 }
 
 func urlHasPath(rawURL string) bool {
@@ -353,6 +383,57 @@ func (c *Client) PrunePathVariants(ctx context.Context, maxPerHost int) (int, er
 	}
 
 	return pruned, nil
+}
+
+// PruneStaleIndexes removes every relays:by:* member whose current entry is
+// gone or no longer belongs in that set. SetRelayEntry keeps the indexes in
+// step from now on; this clears what built up before it did.
+func (c *Client) PruneStaleIndexes(ctx context.Context) (int, error) {
+	var setKeys []string
+	iter := c.rdb.Scan(ctx, 0, "relays:by:*", 1000).Iterator()
+	for iter.Next(ctx) {
+		setKeys = append(setKeys, iter.Val())
+	}
+	if err := iter.Err(); err != nil {
+		return 0, fmt.Errorf("failed to scan relay indexes: %w", err)
+	}
+
+	var removed int
+	for _, setKey := range setKeys {
+		urls, err := c.rdb.SMembers(ctx, setKey).Result()
+		if err != nil {
+			return removed, fmt.Errorf("failed to read %s: %w", setKey, err)
+		}
+		pipe := c.rdb.Pipeline()
+		cmds := make([]*redis.StringCmd, len(urls))
+		for i, u := range urls {
+			cmds[i] = pipe.Get(ctx, "relay:"+u)
+		}
+		// Exec reports the first failed GET; each one is judged below, so only
+		// a cancelled context stops the prune here.
+		pipe.Exec(ctx)
+		if err := ctx.Err(); err != nil {
+			return removed, err
+		}
+		var stale []any
+		for i, u := range urls {
+			entry, err := readRelayEntry(cmds[i])
+			if err != nil {
+				continue // could not read it, so cannot say it does not belong
+			}
+			if !slices.Contains(relayIndexKeys(entry), setKey) {
+				stale = append(stale, u)
+			}
+		}
+		if len(stale) == 0 {
+			continue
+		}
+		if err := c.rdb.SRem(ctx, setKey, stale...).Err(); err != nil {
+			return removed, fmt.Errorf("failed to prune %s: %w", setKey, err)
+		}
+		removed += len(stale)
+	}
+	return removed, nil
 }
 
 // GetRelayEntry retrieves a relay directory entry.
