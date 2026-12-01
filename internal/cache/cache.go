@@ -41,9 +41,20 @@ const (
 	// Short TTL since users may update their relay lists.
 	UserNIP65TTL = 5 * time.Minute
 
+	// CrawledNIP65TTL is the TTL for user relay lists the NIP-65 crawler
+	// stores. A crawl only sees recently published lists, so the same list may
+	// not come round again for a long time; a newer one replaces it whenever
+	// it does.
+	CrawledNIP65TTL = 24 * time.Hour
+
 	// RelayPrefsTTL is the TTL for cached relay preferences.
 	// Short TTL for cloistr-common library fast path queries.
 	RelayPrefsTTL = 5 * time.Minute
+
+	// RelayPrefsDefaultTTL is the TTL for a "default" (no list found) answer.
+	// Not finding a list on the relays asked is weaker evidence than finding
+	// one, so it is retried sooner.
+	RelayPrefsDefaultTTL = time.Minute
 
 	// UserContactsTTL is the TTL for cached user contact lists (NIP-02).
 	// Longer TTL since contact lists change less frequently.
@@ -850,6 +861,9 @@ type UserNIP65Entry struct {
 	Pubkey    string          `json:"pubkey"`
 	Relays    []UserRelayData `json:"relays"`
 	FetchedAt time.Time       `json:"fetched_at"`
+	// EventCreatedAt is the kind 10002 event's created_at, when known, so an
+	// older copy of the list never replaces a newer one.
+	EventCreatedAt int64 `json:"event_created_at,omitempty"`
 }
 
 // UserRelayData represents a relay from a user's NIP-65 event.
@@ -875,6 +889,48 @@ func (c *Client) SetUserNIP65(ctx context.Context, entry *UserNIP65Entry) error 
 		return fmt.Errorf("failed to set user NIP-65 entry: %w", err)
 	}
 
+	return nil
+}
+
+// maxNIP65StoreAttempts bounds retries when concurrent stores of the same key
+// keep invalidating each other's transaction.
+const maxNIP65StoreAttempts = 10
+
+// StoreCrawledNIP65 caches a relay list the crawler found, for
+// CrawledNIP65TTL, unless a list at least as new is already cached. The crawl
+// reads several relays at once, so the check and the write are one
+// transaction, retried if another store of the same user lands in between.
+func (c *Client) StoreCrawledNIP65(ctx context.Context, entry *UserNIP65Entry) error {
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return fmt.Errorf("failed to marshal user NIP-65 entry: %w", err)
+	}
+	key := "user:nip65:" + entry.Pubkey
+	store := func(tx *redis.Tx) error {
+		raw, err := tx.Get(ctx, key).Bytes()
+		if err != nil && err != redis.Nil {
+			return err
+		}
+		var existing UserNIP65Entry
+		if err == nil && json.Unmarshal(raw, &existing) == nil && existing.EventCreatedAt >= entry.EventCreatedAt {
+			return nil
+		}
+		_, err = tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
+			p.Set(ctx, key, data, CrawledNIP65TTL)
+			return nil
+		})
+		return err
+	}
+	for attempt := 1; ; attempt++ {
+		err = c.rdb.Watch(ctx, store, key)
+		if err != redis.TxFailedErr || attempt == maxNIP65StoreAttempts {
+			break
+		}
+	}
+	if err != nil {
+		metrics.CacheErrorsTotal.WithLabelValues("set_user_nip65").Inc()
+		return fmt.Errorf("failed to set user NIP-65 entry: %w", err)
+	}
 	return nil
 }
 
@@ -923,7 +979,11 @@ func (c *Client) SetRelayPrefs(ctx context.Context, entry *RelayPrefsEntry) erro
 	}
 
 	key := "relayprefs:" + entry.Pubkey
-	if err := c.rdb.Set(ctx, key, data, RelayPrefsTTL).Err(); err != nil {
+	ttl := RelayPrefsTTL
+	if entry.Source == "default" {
+		ttl = RelayPrefsDefaultTTL
+	}
+	if err := c.rdb.Set(ctx, key, data, ttl).Err(); err != nil {
 		metrics.CacheErrorsTotal.WithLabelValues("set_relay_prefs").Inc()
 		return fmt.Errorf("failed to set relay prefs entry: %w", err)
 	}

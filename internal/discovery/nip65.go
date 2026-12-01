@@ -169,6 +169,17 @@ func (n *NIP65Crawler) processNIP65Event(ctx context.Context, event *nostr.Event
 
 	metrics.NIP65EventsProcessed.Inc()
 
+	// Keep the list itself, so /api/v1/users/{pubkey}/relays can answer for
+	// this user, not only the relays it names.
+	if err := n.cache.StoreCrawledNIP65(ctx, &cache.UserNIP65Entry{
+		Pubkey:         event.PubKey,
+		Relays:         userRelaysFromTags(event.Tags),
+		FetchedAt:      time.Now(),
+		EventCreatedAt: int64(event.CreatedAt),
+	}); err != nil {
+		slog.Debug("failed to store crawled NIP-65 list", "pubkey", event.PubKey, "error", err)
+	}
+
 	count := 0
 	for _, tag := range event.Tags {
 		// NIP-65 uses "r" tags: ["r", "wss://relay.example.com", "read"|"write"]
@@ -187,6 +198,28 @@ func (n *NIP65Crawler) processNIP65Event(ctx context.Context, event *nostr.Event
 	}
 
 	return count
+}
+
+// userRelaysFromTags reads NIP-65 "r" tags: ["r", url] is read and write,
+// a third element "read" or "write" limits it to that one.
+func userRelaysFromTags(tags nostr.Tags) []cache.UserRelayData {
+	var relays []cache.UserRelayData
+	for _, tag := range tags {
+		if len(tag) < 2 || tag[0] != "r" || tag[1] == "" {
+			continue
+		}
+		r := cache.UserRelayData{URL: tag[1], Read: true, Write: true}
+		if len(tag) >= 3 {
+			switch tag[2] {
+			case "read":
+				r.Write = false
+			case "write":
+				r.Read = false
+			}
+		}
+		relays = append(relays, r)
+	}
+	return relays
 }
 
 // LastCrawl returns the time of the last crawl.

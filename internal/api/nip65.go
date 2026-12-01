@@ -109,8 +109,9 @@ func (s *Server) UserRelaysHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		metrics.NIP65UserLookupTotal.WithLabelValues("true").Inc()
 	} else {
-		// Cache miss - return 404 immediately instead of blocking on relay fetches
-		// The NIP-65 crawler will eventually populate the cache for active users
+		// Cache miss - return 404 immediately instead of blocking on relay fetches.
+		// The NIP-65 crawler stores every list it reads from the seed relays
+		// (recently published ones), and the WoT path stores lists it fetches.
 		metrics.NIP65UserLookupTotal.WithLabelValues("false").Inc()
 		metrics.NIP65UserLookupErrors.WithLabelValues("cache_miss").Inc()
 		slog.Debug("NIP-65 cache miss", "pubkey", pubkey[:16]+"...")
@@ -153,11 +154,7 @@ func validatePubkey(pubkey string) error {
 // fetchUserNIP65 fetches Kind 10002 events for a pubkey from seed relays.
 // Returns relay entries with read/write markers and a list of relay URLs that failed.
 func (s *Server) fetchUserNIP65(ctx context.Context, pubkey string) ([]UserRelayEntry, []string, error) {
-	// Select relays to query
-	relaysToQuery := s.cfg.SeedRelays
-	if len(relaysToQuery) > nip65MaxRelaysToQuery {
-		relaysToQuery = relaysToQuery[:nip65MaxRelaysToQuery]
-	}
+	relaysToQuery := s.nip65QueryRelays()
 
 	// Create timeout context
 	fetchCtx, cancel := context.WithTimeout(ctx, nip65FetchTimeout)
@@ -209,6 +206,16 @@ func (s *Server) fetchUserNIP65(ctx context.Context, pubkey string) ([]UserRelay
 	}
 
 	return parseNIP65Tags(newestEvent.Tags), fetchErrors, nil
+}
+
+// nip65QueryRelays is the seed relays fetchUserNIP65 asks: the first
+// nip65MaxRelaysToQuery of them.
+func (s *Server) nip65QueryRelays() []string {
+	relays := s.cfg.SeedRelays
+	if len(relays) > nip65MaxRelaysToQuery {
+		relays = relays[:nip65MaxRelaysToQuery]
+	}
+	return relays
 }
 
 // fetchNIP65FromRelay fetches the NIP-65 event for a pubkey from a single relay.
