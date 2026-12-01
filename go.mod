@@ -61,6 +61,6 @@ require (
 //     (TestFetchContactsFromRelay_CloseIsRaceFree);
 //   - with a subscription still registered, the reader wrote ConnectionError
 //     while the writer read it (TestRelayClose_WithLiveSubscriptionIsRaceFree;
-//     fork MR !1, pinned by commit until it is tagged v0.52.3-cloistr.2).
+//     fork MR !1, tagged v0.52.3-cloistr.2).
 // Drop this once upstream fixes both.
-replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.4-0.20261201145321-826c5d12619f
+replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.2
