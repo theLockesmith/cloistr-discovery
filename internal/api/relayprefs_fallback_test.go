@@ -144,3 +144,23 @@ func TestRelayPrefs_NoPopularRelayAnsweredIsUnavailable(t *testing.T) {
 		t.Errorf("an unanswered fallback was cached with source %q", cached.Source)
 	}
 }
+
+// collab-common gives up on /relay-prefs after 5s. The whole lookup, prefs
+// relay and popular-relay fallback together, must finish inside that, with
+// an answer or a 503, or the client never sees it.
+func TestRelayPrefs_AnswersInsideTheClientsFiveSeconds(t *testing.T) {
+	server, mr := setupTestServer(t)
+	defer mr.Close()
+	const pubkey = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+	server.cfg.PrefsRelayURL = eoseOnlyRelay(t)
+	server.cfg.SeedRelays = []string{mutedRelay(t)}
+
+	start := time.Now()
+	code, _ := getPrefs(t, server, pubkey)
+	if took := time.Since(start); took > 4500*time.Millisecond {
+		t.Fatalf("took %v (status %d); want an answer within ~4s", took.Round(100*time.Millisecond), code)
+	}
+	if code != http.StatusServiceUnavailable {
+		t.Errorf("status %d; want 503 when the only popular relay never answered", code)
+	}
+}

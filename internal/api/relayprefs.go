@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	// relayPrefsFetchTimeout is the maximum time to wait for relay prefs fetch.
-	relayPrefsFetchTimeout = 10 * time.Second
+	// relayPrefsFetchTimeout bounds the whole lookup: the prefs relay and the
+	// popular-relay fallback together. collab-common abandons the request at
+	// 5s, so an answer or a 503 has to be out before then.
+	relayPrefsFetchTimeout = 4 * time.Second
 
 	// cloistrRelaysDTag is the d-tag for cloistr relay preferences (kind:30078).
 	cloistrRelaysDTag = "cloistr-relays"
