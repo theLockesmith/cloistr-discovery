@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	// relayPrefsFetchTimeout is the maximum time to wait for relay prefs fetch.
-	relayPrefsFetchTimeout = 10 * time.Second
+	// relayPrefsFetchTimeout bounds the whole lookup: the prefs relay and the
+	// popular-relay fallback together. collab-common abandons the request at
+	// 5s, so an answer or a 503 has to be out before then.
+	relayPrefsFetchTimeout = 4 * time.Second
 
 	// cloistrRelaysDTag is the d-tag for cloistr relay preferences (kind:30078).
 	cloistrRelaysDTag = "cloistr-relays"
@@ -146,9 +148,10 @@ func (s *Server) RelayPrefsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // fetchRelayPrefs fetches relay preferences for a pubkey.
-// Tries kind:30078 d=cloistr-relays first, then kind:10002 (NIP-65).
-// Returns empty list with source="default" if the relay answered with nothing,
-// and an error if it did not answer.
+// Asks the prefs relay for kind:30078 d=cloistr-relays, then kind:10002
+// (NIP-65); then uses a crawled NIP-65 list, then asks the popular (seed)
+// relays for one. Returns an empty list with source="default" only when the
+// relays asked answered with nothing, and an error when they did not answer.
 func (s *Server) fetchRelayPrefs(ctx context.Context, pubkey string) ([]RelayPrefsEntry, string, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, relayPrefsFetchTimeout)
 	defer cancel()
@@ -186,7 +189,30 @@ func (s *Server) fetchRelayPrefs(ctx context.Context, pubkey string) ([]RelayPre
 		}
 	}
 
-	// Nothing found - return default
+	// Nothing on the prefs relay. Most users keep their lists elsewhere, so a
+	// list the crawler already stored comes next, then the popular relays.
+	if cached, err := s.cache.GetUserNIP65(ctx, pubkey); err == nil && cached != nil && len(cached.Relays) > 0 {
+		relays := make([]RelayPrefsEntry, len(cached.Relays))
+		for i, r := range cached.Relays {
+			relays[i] = RelayPrefsEntry{URL: r.URL, Read: r.Read, Write: r.Write}
+		}
+		return relays, "nip65", nil
+	}
+	asked := len(s.nip65QueryRelays())
+	entries, failed, _ := s.fetchUserNIP65(fetchCtx, pubkey)
+	if len(entries) > 0 {
+		relays := make([]RelayPrefsEntry, len(entries))
+		for i, e := range entries {
+			relays[i] = RelayPrefsEntry{URL: e.URL, Read: e.Read, Write: e.Write}
+		}
+		return relays, "nip65", nil
+	}
+	if asked > 0 && len(failed) == asked {
+		// None of them answered, so "no list" is not known.
+		return nil, "default", fmt.Errorf("nip65: none of %d popular relays answered", asked)
+	}
+
+	// Every relay asked answered with nothing
 	return nil, "default", nil
 }
 
