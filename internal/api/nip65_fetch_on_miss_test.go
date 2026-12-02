@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -223,5 +224,64 @@ func TestUserRelays_UppercasePubkeyIsTheSameUser(t *testing.T) {
 	}
 	if n := reqs.Load(); n != 1 {
 		t.Errorf("the relay got %d REQs for one user asked twice in two cases; want 1", n)
+	}
+}
+
+// Guard 5: the concurrency cap does not limit RATE. Random valid pubkeys EOSE
+// fast, so one caller looping them could start tens of miss-fetches (3 new
+// websockets each) a second. Starting a miss-fetch takes a token from a
+// global bucket; past the burst, answer 503 with Retry-After and send no REQ.
+func TestUserRelays_MissFetchStartsAreRateLimited(t *testing.T) {
+	server, mr := setupTestServer(t)
+	defer mr.Close()
+	var reqs atomic.Int32
+	server.cfg.SeedRelays = []string{countingRelay(t, 0, &reqs)}
+	oldRate, oldBurst := missFetchRate, missFetchBurst
+	missFetchRate, missFetchBurst = 0.001, 3 // effectively no refill during the test
+	t.Cleanup(func() { missFetchRate, missFetchBurst = oldRate, oldBurst })
+
+	const n = 10
+	var ok, limited int
+	for i := 0; i < n; i++ {
+		pk := strings.Repeat("0", 62) + fmt.Sprintf("%02x", i)
+		w := getUserRelays(server, pk)
+		switch {
+		case w.Code == http.StatusNotFound:
+			ok++
+		case w.Code == http.StatusServiceUnavailable && w.Header().Get("Retry-After") != "":
+			limited++
+		default:
+			t.Fatalf("miss %d: status %d Retry-After %q", i, w.Code, w.Header().Get("Retry-After"))
+		}
+	}
+	if ok != 3 || limited != n-3 {
+		t.Errorf("%d fetched, %d refused; want 3 fetched (the burst), %d refused", ok, limited, n-3)
+	}
+	if got := reqs.Load(); got != 3 {
+		t.Errorf("the relay got %d REQs; want 3, none for refused misses", got)
+	}
+}
+
+// A caller joining a fetch already in flight starts nothing, so it takes no token.
+func TestUserRelays_JoiningAFetchTakesNoToken(t *testing.T) {
+	server, mr := setupTestServer(t)
+	defer mr.Close()
+	var reqs atomic.Int32
+	server.cfg.SeedRelays = []string{countingRelay(t, 300*time.Millisecond, &reqs)}
+	oldRate, oldBurst := missFetchRate, missFetchBurst
+	missFetchRate, missFetchBurst = 0.001, 1
+	t.Cleanup(func() { missFetchRate, missFetchBurst = oldRate, oldBurst })
+
+	var wg sync.WaitGroup
+	codes := make([]int, 5)
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); codes[i] = getUserRelays(server, missPK).Code }(i)
+	}
+	wg.Wait()
+	for i, c := range codes {
+		if c != http.StatusNotFound {
+			t.Errorf("caller %d got %d; want 404 from the one shared fetch", i, c)
+		}
 	}
 }

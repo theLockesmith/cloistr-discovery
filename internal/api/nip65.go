@@ -127,6 +127,11 @@ func (s *Server) UserRelaysHandler(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", "5")
 			http.Error(w, "busy fetching relay lists, retry shortly", http.StatusServiceUnavailable)
 			return
+		case errors.Is(err, errMissFetchRateLimited):
+			metrics.NIP65UserLookupErrors.WithLabelValues("miss_rate_limited").Inc()
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many relay list lookups, retry shortly", http.StatusServiceUnavailable)
+			return
 		case err != nil:
 			// The caller gave up; nobody reads this.
 			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
