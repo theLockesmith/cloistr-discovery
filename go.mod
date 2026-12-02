@@ -10,6 +10,7 @@ require (
 	github.com/prometheus/client_golang v1.24.1
 	github.com/redis/go-redis/v9 v9.22.0
 	golang.org/x/net v0.58.0
+	golang.org/x/time v0.15.0
 )
 
 require (

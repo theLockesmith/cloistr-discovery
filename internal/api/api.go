@@ -20,6 +20,8 @@ import (
 type Server struct {
 	cfg   *config.Config
 	cache *cache.Client
+
+	missFetch missFetcher // in-flight /users/{pubkey}/relays miss-fetches
 }
 
 // New creates a new API server.
