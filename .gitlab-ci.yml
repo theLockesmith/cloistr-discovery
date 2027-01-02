@@ -12,6 +12,9 @@ include:
   - project: 'coldforge/ci-templates'
     ref: main
     file: '/templates/kaniko-build.yml'
+  - project: 'coldforge/ci-templates'
+    ref: main
+    file: '/templates/vuln-gate.yml'
 
 variables:
   GO_VERSION: "1.24"
@@ -35,3 +38,8 @@ test:
 
 lint:
   extends: [.go-lint, .cloistr-rules]
+
+# Red when a merge request adds a library with a known flaw. How to read it, and
+# how to let one pass: ci-templates, templates/vuln-gate.yml.
+vuln:go:
+  extends: .vuln-gate-go
