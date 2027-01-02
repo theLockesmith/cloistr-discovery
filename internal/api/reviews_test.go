@@ -106,6 +106,10 @@ func TestRelayReviewsHandler(t *testing.T) {
 		},
 	}
 
+	// The uncached relay is looked up on a seed relay that finishes with no
+	// reviews: a real "none", not a failed read.
+	server.cfg.SeedRelays = []string{eoseOnlyRelay(t)}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(tt.method, "/api/v1/relay/reviews"+tt.queryParams, nil)

@@ -4,14 +4,15 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-common/relayread"
 	"github.com/nbd-wtf/go-nostr"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-discovery/internal/cache"
@@ -36,10 +37,13 @@ type RelayReviewsResponse struct {
 	Reviews        []RelayReviewEntry `json:"reviews"`
 	AverageRating  float64            `json:"average_rating"`
 	TotalReviews   int                `json:"total_reviews"`
-	WoTAverage     float64            `json:"wot_average,omitempty"`     // Average weighted by WoT
+	WoTAverage     float64            `json:"wot_average,omitempty"`      // Average weighted by WoT
 	WoTReviewCount int                `json:"wot_review_count,omitempty"` // Reviews from followed users
 	FetchedAt      time.Time          `json:"fetched_at"`
 	CacheHit       bool               `json:"cache_hit"`
+	// Incomplete means some relays did not finish answering, so reviews
+	// stored only on them are missing from this list.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // RelayReviewEntry represents a single relay review.
@@ -112,6 +116,7 @@ func (s *Server) RelayReviewsHandler(w http.ResponseWriter, r *http.Request) {
 	var reviews []RelayReviewEntry
 	var fetchedAt time.Time
 	var cacheHit bool
+	var incomplete bool
 
 	if cached != nil {
 		cacheHit = true
@@ -127,16 +132,21 @@ func (s *Server) RelayReviewsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		// Fetch reviews from relays
+		var complete bool
 		var fetchErr error
-		reviews, fetchErr = s.fetchRelayReviews(ctx, relayURL)
+		reviews, complete, fetchErr = s.fetchRelayReviews(ctx, relayURL)
 		if fetchErr != nil {
-			slog.Error("failed to fetch reviews", "relay", relayURL, "error", fetchErr)
-			// Continue with empty reviews rather than failing
+			slog.Warn("failed to fetch reviews", "relay", relayURL, "error", fetchErr)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			json.NewEncoder(w).Encode(map[string]string{"error": "reviews could not be read from any relay; try again"})
+			return
 		}
+		incomplete = !complete
 		fetchedAt = time.Now()
 
-		// Cache the result
-		if len(reviews) > 0 {
+		// Cache only a list every relay finished giving: GetRelayReviewSummary
+		// serves the cached entry as the relay's full record.
+		if complete && len(reviews) > 0 {
 			cacheEntry := &cache.RelayReviewsEntry{
 				RelayURL:  relayURL,
 				FetchedAt: fetchedAt,
@@ -200,6 +210,7 @@ func (s *Server) RelayReviewsHandler(w http.ResponseWriter, r *http.Request) {
 		WoTReviewCount: wotCount,
 		FetchedAt:      fetchedAt,
 		CacheHit:       cacheHit,
+		Incomplete:     incomplete,
 	}
 
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
@@ -207,8 +218,15 @@ func (s *Server) RelayReviewsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// errReviewsUnavailable means no relay finished answering, so whether the
+// relay has reviews is unknown.
+var errReviewsUnavailable = errors.New("no relay finished answering the reviews read")
+
 // fetchRelayReviews fetches Kind 30078 relay review events from seed relays.
-func (s *Server) fetchRelayReviews(ctx context.Context, relayURL string) ([]RelayReviewEntry, error) {
+// complete is false when some relays did not finish answering: the reviews
+// returned are then only part of the record. When none finished, it returns
+// errReviewsUnavailable.
+func (s *Server) fetchRelayReviews(ctx context.Context, relayURL string) (reviews []RelayReviewEntry, complete bool, err error) {
 	relaysToQuery := s.cfg.SeedRelays
 	if len(relaysToQuery) > nip65MaxRelaysToQuery {
 		relaysToQuery = relaysToQuery[:nip65MaxRelaysToQuery]
@@ -217,46 +235,44 @@ func (s *Server) fetchRelayReviews(ctx context.Context, relayURL string) ([]Rela
 	fetchCtx, cancel := context.WithTimeout(ctx, reviewsFetchTimeout)
 	defer cancel()
 
-	var wg sync.WaitGroup
-	reviewsCh := make(chan *nostr.Event, reviewsMaxToFetch)
-
 	// d-tag value for relay reviews
 	dTag := "relay-review:" + relayURL
 
+	type answer struct {
+		events []*nostr.Event
+		err    error
+	}
+	answers := make(chan answer, len(relaysToQuery))
 	for _, seedRelay := range relaysToQuery {
-		wg.Add(1)
 		go func(url string) {
-			defer wg.Done()
 			events, err := fetchReviewsFromRelay(fetchCtx, url, dTag)
 			if err != nil {
 				slog.Debug("failed to fetch reviews from relay", "relay", url, "error", err)
-				return
 			}
-			for _, event := range events {
-				select {
-				case reviewsCh <- event:
-				default:
-					return // Channel full
-				}
-			}
+			answers <- answer{events, err}
 		}(seedRelay)
 	}
 
-	go func() {
-		wg.Wait()
-		close(reviewsCh)
-	}()
-
 	// Collect and deduplicate reviews (by pubkey, take newest)
 	reviewsByPubkey := make(map[string]*nostr.Event)
-	for event := range reviewsCh {
-		if existing, ok := reviewsByPubkey[event.PubKey]; !ok || event.CreatedAt > existing.CreatedAt {
-			reviewsByPubkey[event.PubKey] = event
+	answered := 0
+	for range relaysToQuery {
+		a := <-answers
+		if a.err != nil {
+			continue
 		}
+		answered++
+		for _, event := range a.events {
+			if existing, ok := reviewsByPubkey[event.PubKey]; !ok || event.CreatedAt > existing.CreatedAt {
+				reviewsByPubkey[event.PubKey] = event
+			}
+		}
+	}
+	if answered == 0 {
+		return nil, false, errReviewsUnavailable
 	}
 
 	// Parse reviews
-	var reviews []RelayReviewEntry
 	for _, event := range reviewsByPubkey {
 		review := parseReviewEvent(event)
 		if review != nil && review.Rating >= 1 && review.Rating <= 5 {
@@ -269,10 +285,13 @@ func (s *Server) fetchRelayReviews(ctx context.Context, relayURL string) ([]Rela
 		return reviews[i].CreatedAt.After(reviews[j].CreatedAt)
 	})
 
-	return reviews, nil
+	return reviews, answered == len(relaysToQuery), nil
 }
 
-// fetchReviewsFromRelay fetches Kind 30078 events with relay-review d-tag from a single relay.
+// fetchReviewsFromRelay fetches Kind 30078 events with relay-review d-tag from
+// a single relay. It returns as soon as the relay says it is done (EOSE). A
+// read the relay cut, refused or never finished is an error, and the events
+// that arrived before it are dropped: they are not the relay's whole list.
 func fetchReviewsFromRelay(ctx context.Context, relayURL, dTag string) ([]*nostr.Event, error) {
 	relay, err := nostr.RelayConnect(ctx, relayURL)
 	if err != nil {
@@ -280,36 +299,11 @@ func fetchReviewsFromRelay(ctx context.Context, relayURL, dTag string) ([]*nostr
 	}
 	defer relay.Close()
 
-	sub, err := relay.Subscribe(ctx, []nostr.Filter{
-		{
-			Kinds: []int{kindAppData},
-			Tags:  nostr.TagMap{"d": []string{dTag}},
-			Limit: reviewsMaxToFetch,
-		},
+	return relayread.Query(ctx, relay, nostr.Filter{
+		Kinds: []int{kindAppData},
+		Tags:  nostr.TagMap{"d": []string{dTag}},
+		Limit: reviewsMaxToFetch,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("subscribe: %w", err)
-	}
-	defer sub.Unsub()
-
-	var events []*nostr.Event
-	timeout := time.After(5 * time.Second)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return events, ctx.Err()
-		case event, ok := <-sub.Events:
-			if !ok {
-				return events, nil
-			}
-			if event != nil {
-				events = append(events, event)
-			}
-		case <-timeout:
-			return events, nil
-		}
-	}
 }
 
 // parseReviewEvent extracts review data from a Kind 30078 event.
