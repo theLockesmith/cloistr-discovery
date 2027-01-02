@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-common/safefetch"
 	"github.com/oschwald/geoip2-golang"
 	"golang.org/x/net/proxy"
 
@@ -105,9 +106,7 @@ func NewMonitor(cfg *config.Config, cacheClient *cache.Client) *Monitor {
 		discoveryInput: make(chan string, discoveryInputBufferSize),
 		urlFilter:      NewURLFilter(torEnabled),
 		dnsCache:       NewDNSCache(dnsCacheCfg),
-		client: &http.Client{
-			Timeout: time.Duration(cfg.NIP11Timeout) * time.Second,
-		},
+		client:         checkClient(cfg),
 	}
 
 	// Setup Tor client if configured
@@ -131,6 +130,71 @@ func NewMonitor(cfg *config.Config, cacheClient *cache.Client) *Monitor {
 	}
 
 	return m
+}
+
+// NIP-11 answers larger than this are not read.
+const maxNIP11Bytes = 1 << 20
+
+// checkClient is the HTTP client for relay checks. A relay address comes from
+// anybody's relay list, so the check reaches public addresses only (judged on
+// the address really opened, after DNS and on every redirect), plus the
+// deployment's own exceptions in cfg.CheckLimits. Relays run on any port and
+// some on plain ws://, so those two rules are lifted.
+func checkClient(cfg *config.Config) *http.Client {
+	limits := cfg.CheckLimits
+	limits.AnyPort = true
+	limits.AllowHTTP = true
+	limits.Timeout = time.Duration(cfg.NIP11Timeout) * time.Second
+	limits.MaxBytes = maxNIP11Bytes
+	limits.MaxRedirects = 3
+	fetch, err := safefetch.New(limits)
+	if err != nil {
+		// config.Load has read these rules already; a Config built by hand
+		// with unreadable ones gets the strictest rules, not none.
+		slog.Error("relay-check limits unreadable, using the strictest", "error", err)
+		fetch, _ = safefetch.New(safefetch.Config{AnyPort: true, AllowHTTP: true, Timeout: limits.Timeout, MaxBytes: maxNIP11Bytes})
+	}
+	return fetch.HTTPClient()
+}
+
+// refuseIfNotAllowed takes an address out of the directory when its check was
+// refused by the limits: it leads inside, or was sent there. Such an address is
+// not offline, it is not a relay we may check.
+func (m *Monitor) refuseIfNotAllowed(ctx context.Context, url string, err error) bool {
+	if !errors.Is(err, safefetch.ErrNotAllowed) {
+		return false
+	}
+	metrics.NIP11FetchErrorsTotal.WithLabelValues("not_allowed").Inc()
+	if rerr := m.cache.RefuseRelay(ctx, url); rerr != nil {
+		slog.Error("failed to refuse relay address", "url", url, "error", rerr)
+	}
+	m.RemoveRelay(url)
+	slog.Info("refused relay address outside the limits", "url", url)
+	return true
+}
+
+// checkAndStore checks one relay of a round and stores the result. It returns
+// nil when the address was refused and is out of the directory.
+func (m *Monitor) checkAndStore(ctx context.Context, url string, useTor bool) *cache.RelayEntry {
+	entry, err := m.checkRelayWithDNSCache(ctx, url, useTor)
+	if m.refuseIfNotAllowed(ctx, url, err) {
+		return nil
+	}
+
+	// Record health check and calculate uptime
+	m.recordHealthCheckAndCalculateUptime(ctx, entry)
+	m.touchLastCheck()
+
+	if m.refuseIfMadeUp(ctx, entry) {
+		return nil
+	}
+
+	if err := m.cache.SetRelayEntry(ctx, entry, cache.RelayEntryTTL); err != nil {
+		if !errors.Is(err, cache.ErrPathVariantCapReached) {
+			slog.Error("failed to cache relay entry", "url", url, "error", err)
+		}
+	}
+	return entry
 }
 
 // createTorClient creates an HTTP client that routes through a Tor SOCKS5 proxy.
@@ -254,6 +318,9 @@ func (m *Monitor) handleDiscoveredRelay(ctx context.Context, url string) {
 	// Optionally do an immediate health check
 	go func() {
 		entry, err := m.checkRelay(ctx, url)
+		if m.refuseIfNotAllowed(ctx, url, err) {
+			return
+		}
 		if err != nil {
 			slog.Debug("initial check for discovered relay failed", "url", url, "error", err)
 			entry = &cache.RelayEntry{
@@ -438,14 +505,8 @@ func (m *Monitor) checkAllRelays(ctx context.Context) {
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
 
-			// Error is already logged and handled inside checkRelayWithDNSCache
-			entry, _ := m.checkRelayWithDNSCache(ctx, url, false)
-
-			// Record health check and calculate uptime
-			m.recordHealthCheckAndCalculateUptime(ctx, entry)
-			m.touchLastCheck()
-
-			if m.refuseIfMadeUp(ctx, entry) {
+			entry := m.checkAndStore(ctx, url, false)
+			if entry == nil {
 				return
 			}
 
@@ -453,12 +514,6 @@ func (m *Monitor) checkAllRelays(ctx context.Context) {
 			mu.Lock()
 			m.collectEntryStats(stats, entry)
 			mu.Unlock()
-
-			if err := m.cache.SetRelayEntry(ctx, entry, cache.RelayEntryTTL); err != nil {
-				if !errors.Is(err, cache.ErrPathVariantCapReached) {
-					slog.Error("failed to cache relay entry", "url", url, "error", err)
-				}
-			}
 		}(relayURL)
 	}
 
@@ -480,14 +535,8 @@ func (m *Monitor) checkAllRelays(ctx context.Context) {
 				semaphore <- struct{}{}
 				defer func() { <-semaphore }()
 
-				// Error is already logged and handled inside checkRelayWithDNSCache
-				entry, _ := m.checkRelayWithDNSCache(ctx, url, true)
-
-				// Record health check and calculate uptime
-				m.recordHealthCheckAndCalculateUptime(ctx, entry)
-				m.touchLastCheck()
-
-				if m.refuseIfMadeUp(ctx, entry) {
+				entry := m.checkAndStore(ctx, url, true)
+				if entry == nil {
 					return
 				}
 
@@ -495,12 +544,6 @@ func (m *Monitor) checkAllRelays(ctx context.Context) {
 				mu.Lock()
 				m.collectEntryStats(stats, entry)
 				mu.Unlock()
-
-				if err := m.cache.SetRelayEntry(ctx, entry, cache.RelayEntryTTL); err != nil {
-					if !errors.Is(err, cache.ErrPathVariantCapReached) {
-						slog.Error("failed to cache relay entry", "url", url, "error", err)
-					}
-				}
 			}(relayURL)
 		}
 	}
@@ -661,6 +704,9 @@ func (m *Monitor) checkRelayWithDNSCache(ctx context.Context, relayURL string, u
 	hostname := extractHostname(relayURL)
 
 	entry, err := m.checkRelayInternal(ctx, relayURL, useTor)
+	if errors.Is(err, safefetch.ErrNotAllowed) {
+		return nil, err // the caller refuses the address
+	}
 	if err != nil {
 		// Categorize error and cache appropriately
 		errStr := err.Error()
@@ -734,7 +780,7 @@ func (m *Monitor) checkRelayWithClient(ctx context.Context, relayURL string, cli
 		return nil, fmt.Errorf("unexpected status: %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024)) // 1MB limit
+	body, err := io.ReadAll(resp.Body) // at most maxNIP11Bytes, or an error
 	if err != nil {
 		metrics.NIP11FetchErrorsTotal.WithLabelValues("read_body").Inc()
 		return nil, fmt.Errorf("failed to read response: %w", err)

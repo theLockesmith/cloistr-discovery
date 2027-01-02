@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-common/safefetch"
 )
 
 // Config holds all configuration for the discovery service.
@@ -67,6 +69,12 @@ type Config struct {
 	DNSCacheTimeoutTTL int    // Minutes to cache timeout results (default: 30)
 	StaggeredChecks    bool   // Enable staggered health checks (default: true)
 	ChecksPerSecond    int    // Max relay checks per second when staggered (default: 3)
+
+	// CheckLimits are the deployment's own address rules for relay checks, from
+	// SAFEFETCH_DENIED_ADDRS (required: our own public addresses, or "none"),
+	// SAFEFETCH_ALLOWED_HOSTS and SAFEFETCH_ALLOWED_ADDRS. Relay addresses come
+	// from anybody's relay list, so a check may only reach the public internet.
+	CheckLimits safefetch.Config
 }
 
 // Load reads configuration from environment variables.
@@ -124,6 +132,15 @@ func Load() (*Config, error) {
 		StaggeredChecks:    getEnvBool("STAGGERED_CHECKS", true),
 		ChecksPerSecond:    getEnvInt("CHECKS_PER_SECOND", 3),
 	}
+
+	limits, err := safefetch.WithEnv(safefetch.Config{})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := safefetch.New(limits); err != nil {
+		return nil, err
+	}
+	cfg.CheckLimits = limits
 
 	if err := cfg.validate(); err != nil {
 		return nil, err

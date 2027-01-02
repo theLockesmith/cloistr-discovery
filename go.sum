@@ -1,5 +1,7 @@
 git.aegis-hq.xyz/coldforge/cloistr-common v0.7.0 h1:1O89x6kO8IEsNZi7gtPbL9wgiTSFa112Tu06P/J4FQM=
 git.aegis-hq.xyz/coldforge/cloistr-common v0.7.0/go.mod h1:7W2mVVfSZ67LacSwKWqnxKjCAnnu7TCnTCic84N7R6U=
+git.aegis-hq.xyz/coldforge/cloistr-common v0.9.2 h1:lwDGH36Aq6l1kYsatQ6XISdt+KdfMhW+/5LB7NU03JM=
+git.aegis-hq.xyz/coldforge/cloistr-common v0.9.2/go.mod h1:t0GqZmGI0lebEGGwuhkcwfPghkz+gkiuiAydF0CLk9g=
 git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.5 h1:imSPPbSt1UbcdEw2LrRb86np49/z5dzYjQJNZVg9BaI=
 git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.5/go.mod h1:4avYoc9mDGZ9wHsvCOhHH9vPzKucCfuYBtJUSpHTfNk=
 github.com/ImVexed/fasturl v0.0.0-20230304231329-4e41488060f3 h1:ClzzXMDDuUbWfNNZqGeYq4PnYOlwlOVIvSyNaIy0ykg=
@@ -191,6 +193,8 @@ golang.org/x/sys v0.0.0-20200519105757-fe76b779f299/go.mod h1:h1NjWce9XRLGQEsW7w
 golang.org/x/sys v0.0.0-20200814200057-3d37ad5750ed/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
 golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
 golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
+golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
+golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 golang.org/x/text v0.3.0/go.mod h1:NqM8EUOU14njkJ3fqMW+pc6Ldnwhi/IjpwHt7yyuwOQ=
 golang.org/x/text v0.3.2/go.mod h1:bEr9sfX3Q8Zfm5fL9x+3itogRgK3+ptLWKqgva+5dAk=
 golang.org/x/text v0.3.3/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=

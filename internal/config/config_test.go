@@ -2,9 +2,52 @@ package config
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// Every Load needs the relay-check address rule; the tests below that are about
+// it set their own.
+func TestMain(m *testing.M) {
+	os.Setenv("SAFEFETCH_DENIED_ADDRS", "none")
+	os.Exit(m.Run())
+}
+
+// Relay addresses come from anybody's relay list. Without our own public
+// addresses denied, a check could reach us from inside; a missing setting must
+// stop the start, not pass quietly.
+func TestLoad_CheckLimitsRequired(t *testing.T) {
+	t.Setenv("PREFS_RELAY_URL", "wss://relay.example")
+	t.Setenv("SAFEFETCH_DENIED_ADDRS", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "SAFEFETCH_DENIED_ADDRS") {
+		t.Fatalf("Load() error = %v, want one naming SAFEFETCH_DENIED_ADDRS", err)
+	}
+}
+
+func TestLoad_CheckLimits(t *testing.T) {
+	t.Setenv("PREFS_RELAY_URL", "wss://relay.example")
+	t.Setenv("SAFEFETCH_DENIED_ADDRS", "203.0.113.7, 198.51.100.0/24")
+	t.Setenv("SAFEFETCH_ALLOWED_HOSTS", "relay.example.com")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if !slices.Equal(cfg.CheckLimits.DeniedAddrs, []string{"203.0.113.7", "198.51.100.0/24"}) {
+		t.Errorf("DeniedAddrs = %v", cfg.CheckLimits.DeniedAddrs)
+	}
+	if !slices.Equal(cfg.CheckLimits.AllowedHosts, []string{"relay.example.com"}) {
+		t.Errorf("AllowedHosts = %v", cfg.CheckLimits.AllowedHosts)
+	}
+}
+
+func TestLoad_CheckLimitsUnreadable(t *testing.T) {
+	t.Setenv("PREFS_RELAY_URL", "wss://relay.example")
+	t.Setenv("SAFEFETCH_DENIED_ADDRS", "not-an-address")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() accepted an address rule it cannot read")
+	}
+}
 
 func TestLoad_Defaults(t *testing.T) {
 	// Clear any existing env vars

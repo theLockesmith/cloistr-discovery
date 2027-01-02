@@ -3,7 +3,7 @@ module git.aegis-hq.xyz/coldforge/cloistr-discovery
 go 1.26.6
 
 require (
-	git.aegis-hq.xyz/coldforge/cloistr-common v0.7.0
+	git.aegis-hq.xyz/coldforge/cloistr-common v0.9.2
 	github.com/alicebob/miniredis/v2 v2.39.0
 	github.com/coder/websocket v1.8.14
 	github.com/nbd-wtf/go-nostr v0.52.3
@@ -48,7 +48,7 @@ require (
 	go.uber.org/atomic v1.11.0 // indirect
 	golang.org/x/arch v0.22.0 // indirect
 	golang.org/x/exp v0.0.0-20260212183809-81e46e3db34a // indirect
-	golang.org/x/sys v0.47.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 

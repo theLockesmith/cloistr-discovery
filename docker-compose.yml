@@ -19,6 +19,9 @@ services:
       - PUBLISH_ENABLED=true
       - PUBLISH_RELAYS=ws://relay:8080,wss://relay.cloistr.xyz
       - PREFS_RELAY_URL=ws://relay:8080
+      # Relay checks reach public addresses only; the local relay is allowed by name
+      - SAFEFETCH_DENIED_ADDRS=none
+      - SAFEFETCH_ALLOWED_HOSTS=relay:8080
       - PUBLISH_INTERVAL=5
       # Test private key (generate fresh for production!)
       - NOSTR_PRIVATE_KEY=${NOSTR_PRIVATE_KEY:-}
